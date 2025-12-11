@@ -109,55 +109,13 @@ oc get secret -n openshift-kube-apiserver-operator kube-apiserver-to-kubelet-sig
   base64 -d | openssl x509 -noout -dates
 ```
 
-**Create a renewal script** (`renew-client-cert.sh`):
+**Download the renewal script:**
 ```bash
-#!/bin/bash
-SIGNER_NS_SECRET="$1"  # e.g., openshift-kube-apiserver-operator/kube-apiserver-to-kubelet-signer
-TARGET_NS_SECRET="$2"  # e.g., openshift-kube-apiserver/kubelet-client
-SUBJECT_CN="$3"        # e.g., system:kube-apiserver
-SUBJECT_O="$4"         # e.g., kube-master
-
-# Extract signer CA and key
-oc get secret -n ${SIGNER_NS_SECRET%/*} ${SIGNER_NS_SECRET#*/} -o json > signer.json
-jq -r '.data."tls.crt"' signer.json | base64 -d > ca.crt
-jq -r '.data."tls.key"' signer.json | base64 -d > ca.key
-
-# Generate new key
-openssl ecparam -genkey -name prime256v1 -out new.key
-
-# Create CSR with proper extensions
-cat > cert.conf << EOF
-[req]
-distinguished_name = req_distinguished_name
-req_extensions = v3_req
-prompt = no
-
-[req_distinguished_name]
-CN = ${SUBJECT_CN}
-O = ${SUBJECT_O}
-
-[v3_req]
-keyUsage = critical, digitalSignature, keyEncipherment
-extendedKeyUsage = clientAuth
-basicConstraints = critical, CA:FALSE
-EOF
-
-openssl req -new -key new.key -out new.csr -config cert.conf
-
-# Sign certificate (365 days validity)
-openssl x509 -req -in new.csr -CA ca.crt -CAkey ca.key \
-  -CAcreateserial -out new.crt -days 365 -sha256 \
-  -extensions v3_req -extfile cert.conf
-
-# Update secret
-NEW_CRT=$(base64 < new.crt | tr -d '\n')
-NEW_KEY=$(base64 < new.key | tr -d '\n')
-
-oc patch secret -n ${TARGET_NS_SECRET%/*} ${TARGET_NS_SECRET#*/} -p "{\"data\":{\"tls.crt\":\"${NEW_CRT}\",\"tls.key\":\"${NEW_KEY}\"}}"
-
-# Cleanup
-rm -f signer.json ca.crt ca.key new.key new.csr new.crt cert.conf
+curl -O https://raw.githubusercontent.com/eugen-eugen/rescue-okd-cluster/main/renew-client-cert.sh
+chmod +x renew-client-cert.sh
 ```
+
+Or view the script here: [renew-client-cert.sh](https://github.com/eugen-eugen/rescue-okd-cluster/blob/main/renew-client-cert.sh)
 
 **Execute:**
 ```bash
@@ -213,71 +171,23 @@ CN = ${CN}
 
 [v3_req]
 keyUsage = critical, digitalSignature, keyEncipherment
-extendedKeyUsage = serverAuth
-basicConstraints = critical, CA:FALSE
-subjectAltName = ${SANS}
-EOF
+### 5.2 Renew Service Network Serving Certificate
 
-openssl req -new -key new.key -out new.csr -config cert.conf
-
-# Sign certificate (365 days)
-openssl x509 -req -in new.csr -CA ca.crt -CAkey ca.key \
-  -CAcreateserial -out new.crt -days 365 -sha256 \
-  -extensions v3_req -extfile cert.conf
-
-# Update secret
-NEW_CRT=$(base64 < new.crt | tr -d '\n')
-NEW_KEY=$(base64 < new.key | tr -d '\n')
-
-oc patch secret -n ${TARGET_NS_SECRET%/*} ${TARGET_NS_SECRET#*/} -p "{\"data\":{\"tls.crt\":\"${NEW_CRT}\",\"tls.key\":\"${NEW_KEY}\"}}"
-
-# Cleanup
-rm -f old_secret.json old_cert.pem signer.json ca.crt ca.key new.key new.csr new.crt cert.conf
+**Prerequisites:** Verify the signer CA is valid:
+```bash
+oc get secret -n openshift-kube-apiserver-operator service-network-serving-signer -o jsonpath='{.data.tls\.crt}' | \
+  base64 -d | openssl x509 -noout -dates
 ```
+
+**Download the renewal script:**
+```bash
+curl -O https://raw.githubusercontent.com/eugen-eugen/rescue-okd-cluster/main/renew-cert.sh
+chmod +x renew-cert.sh
+```
+
+Or view the script here: [renew-cert.sh](https://github.com/eugen-eugen/rescue-okd-cluster/blob/main/renew-cert.sh)
 
 **Execute:**
-```bash
-chmod +x renew-cert.sh
-./renew-cert.sh \
-  openshift-kube-apiserver/service-network-serving-certkey \
-  openshift-kube-apiserver-operator/service-network-serving-signer
-```
-
-**Wait 2-5 minutes** for cert-syncer to sync to API server pods. The console operator should stabilize automatically.
-
-### 5.3 Rotate Worker Node Kubelet Server Certificates
-
-**For each worker node:**
-
-1. **SSH to the worker node:**
-```bash
-ssh core@<worker-ip>
-```
-
-2. **Remove old certificate files:**
-```bash
-sudo rm /var/lib/kubelet/pki/kubelet-server-current.pem
-sudo rm /var/lib/kubelet/pki/kubelet-server-*.pem
-```
-
-3. **Restart kubelet to trigger CSR:**
-```bash
-sudo systemctl restart kubelet
-```
-
-4. **Exit SSH and approve the new CSR** (within 30 seconds):
-```bash
-# Watch for new CSR
-oc get csr | grep Pending
-
-# Approve the CSR for the worker node
-oc adm certificate approve <csr-name>
-```
-
-5. **Verify the new certificate:**
-```bash
-ssh core@<worker-ip> "sudo openssl x509 -in /var/lib/kubelet/pki/kubelet-server-current.pem -noout -issuer -dates"
-```
 
 **Expected output:** Certificate signed by current csr-signer CA with valid dates.
 
