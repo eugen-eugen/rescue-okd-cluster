@@ -137,48 +137,6 @@ oc get secret -n openshift-kube-apiserver-operator service-network-serving-signe
   base64 -d | openssl x509 -noout -dates
 ```
 
-**Create a renewal script** (`renew-cert.sh`):
-```bash
-#!/bin/bash
-TARGET_NS_SECRET="$1"  # e.g., openshift-kube-apiserver/service-network-serving-certkey
-SIGNER_NS_SECRET="$2"  # e.g., openshift-kube-apiserver-operator/service-network-serving-signer
-
-# Extract old certificate metadata
-oc get secret -n ${TARGET_NS_SECRET%/*} ${TARGET_NS_SECRET#*/} -o json > old_secret.json
-jq -r '.data."tls.crt"' old_secret.json | base64 -d > old_cert.pem
-CN=$(openssl x509 -in old_cert.pem -noout -subject | sed 's/.*CN = //')
-
-# Extract SANs from old certificate
-SANS=$(openssl x509 -in old_cert.pem -noout -text | grep -A1 "Subject Alternative Name" | tail -1 | sed 's/^ *//' | sed 's/IP Address:/IP:/g')
-
-# Get signer CA
-oc get secret -n ${SIGNER_NS_SECRET%/*} ${SIGNER_NS_SECRET#*/} -o json > signer.json
-jq -r '.data."tls.crt"' signer.json | base64 -d > ca.crt
-jq -r '.data."tls.key"' signer.json | base64 -d > ca.key
-
-# Generate new key
-openssl genrsa -out new.key 2048
-
-# Create CSR with SANs
-cat > cert.conf << EOF
-[req]
-distinguished_name = req_distinguished_name
-req_extensions = v3_req
-prompt = no
-
-[req_distinguished_name]
-CN = ${CN}
-
-[v3_req]
-keyUsage = critical, digitalSignature, keyEncipherment
-### 5.2 Renew Service Network Serving Certificate
-
-**Prerequisites:** Verify the signer CA is valid:
-```bash
-oc get secret -n openshift-kube-apiserver-operator service-network-serving-signer -o jsonpath='{.data.tls\.crt}' | \
-  base64 -d | openssl x509 -noout -dates
-```
-
 **Download the renewal script:**
 ```bash
 curl -O https://raw.githubusercontent.com/eugen-eugen/rescue-okd-cluster/main/renew-cert.sh
@@ -188,6 +146,47 @@ chmod +x renew-cert.sh
 Or view the script here: [renew-cert.sh](https://github.com/eugen-eugen/rescue-okd-cluster/blob/main/renew-cert.sh)
 
 **Execute:**
+```bash
+./renew-cert.sh \
+  openshift-kube-apiserver/service-network-serving-certkey \
+  openshift-kube-apiserver-operator/service-network-serving-signer
+```
+
+**Wait 2-5 minutes** for cert-syncer to sync to API server pods. The console operator should stabilize automatically.
+
+### 5.3 Rotate Worker Node Kubelet Server Certificates
+
+**For each worker node:**
+
+1. **SSH to the worker node:**
+```bash
+ssh core@<worker-ip>
+```
+
+2. **Remove old certificate files:**
+```bash
+sudo rm /var/lib/kubelet/pki/kubelet-server-current.pem
+sudo rm /var/lib/kubelet/pki/kubelet-server-*.pem
+```
+
+3. **Restart kubelet to trigger CSR:**
+```bash
+sudo systemctl restart kubelet
+```
+
+4. **Exit SSH and approve the new CSR** (within 30 seconds):
+```bash
+# Watch for new CSR
+oc get csr | grep Pending
+
+# Approve the CSR for the worker node
+oc adm certificate approve <csr-name>
+```
+
+5. **Verify the new certificate:**
+```bash
+ssh core@<worker-ip> "sudo openssl x509 -in /var/lib/kubelet/pki/kubelet-server-current.pem -noout -issuer -dates"
+```
 
 **Expected output:** Certificate signed by current csr-signer CA with valid dates.
 
