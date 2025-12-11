@@ -1,0 +1,5 @@
+# Ignore all subdirectories
+backup/
+creations/
+logs/
+templates/
